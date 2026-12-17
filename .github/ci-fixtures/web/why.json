@@ -1,0 +1,23 @@
+{
+  "captured_at": "2000-01-01",
+  "commit": "0000000",
+  "question": "Which option matches the fixture rule?",
+  "options": ["Option A", "Option B"],
+  "chosen": 0,
+  "verdict": {
+    "correct_option": 1,
+    "chosen_wrong_because": "The selected option does not match the fixture rule [1].",
+    "citations": [
+      {
+        "index": 1,
+        "cited": true,
+        "book": "CI fixture anatomy reference",
+        "edition": "",
+        "chapter": "2. Fixture",
+        "pages": "1-2",
+        "section_id": "ci/fixture"
+      }
+    ],
+    "viva_questions": ["Fixture question one?", "Fixture question two?", "Fixture question three?"]
+  }
+}

@@ -54,18 +54,21 @@ describe('systems', () => {
 // Runs only on a machine that has built the female model (deploy/atlas/female/build_female.sh).
 const built = path.join(os.homedir(), 'Projects/third_party/human-atlas/public/models/female.json');
 describe.skipIf(!fs.existsSync(built))('built female.json', () => {
-  const atlas = JSON.parse(fs.readFileSync(built, 'utf8')) as Atlas;
-  const index = buildIndex(atlas);
-  const ids = atlas.concepts.map((c) => c.id);
   it('every concept id and every part concept id resolves, uppercase, without spaces or commas', () => {
+    const atlas = JSON.parse(fs.readFileSync(built, 'utf8')) as Atlas;
+    const index = buildIndex(atlas);
+    const ids = atlas.concepts.map((c) => c.id);
     expect(resolveHighlight(atlas, index, ids).unmatched).toEqual([]);
     for (const id of [...ids, ...atlas.parts.map((p) => p.conceptId)]) expect(id).toMatch(/^[^\s,a-z]+$/);
   });
   it('every system used is declared', () => {
+    const atlas = JSON.parse(fs.readFileSync(built, 'utf8')) as Atlas;
     const declared = new Set(SYSTEMS.map((s) => s.id));
     for (const p of atlas.parts) expect(declared.has(p.system), p.system).toBe(true);
   });
   it('uterus, ovary and cervix are findable', () => {
+    const atlas = JSON.parse(fs.readFileSync(built, 'utf8')) as Atlas;
+    const index = buildIndex(atlas);
     for (const id of ['HRA:VH_F_UTERUS', 'FMA7214', 'FMA7213', 'UBERON:0000002']) {
       expect(resolveHighlight(atlas, index, [id]).matched, id).toEqual([id]);
     }
