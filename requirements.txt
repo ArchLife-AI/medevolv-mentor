@@ -6,6 +6,6 @@ sentence-transformers==6.2.0
 oci==2.190.0
 streamlit==1.67.0
 fastapi==0.162.5
-uvicorn==0.54.0
+uvicorn==0.57.0
 httpx==0.28.1
 pytest==9.2.0
