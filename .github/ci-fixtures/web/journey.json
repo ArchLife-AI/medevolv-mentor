@@ -15,5 +15,5 @@
       "section_id": "ci/fixture"
     }
   ],
-  "spatial": []
+  "spatial": [{ "label": "Fixture structure", "fma_ids": ["CI-FIXTURE-ONLY"] }]
 }
