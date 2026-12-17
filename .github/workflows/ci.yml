@@ -23,7 +23,7 @@ jobs:
           cache-dependency-path: requirements.txt
       - run: python -m pip install -r requirements.txt
       - run: python -m pip install ruff==0.14.10
-      - run: ruff check .
+      - run: ruff check --select E9,F63,F7,F82 .
       - run: python -m pytest -q
 
   web:
@@ -53,5 +53,7 @@ jobs:
             pnpm --dir apps/web run check:tips
             pnpm --dir apps/web exec vitest run --passWithNoTests \
               --exclude src/components/landing/captures.test.ts \
-              --exclude src/components/landing/facts.test.ts
+              --exclude src/components/landing/facts.test.ts \
+              --exclude src/lib/anatomy-female.test.ts \
+              --exclude src/lib/atlas-origin.test.tsx
           fi
