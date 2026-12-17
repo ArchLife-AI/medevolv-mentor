@@ -77,14 +77,15 @@ describe('Female (study model) switch', () => {
 const built = path.join(os.homedir(), 'Projects/third_party/human-atlas/public/models/female.json');
 const isStudy = fs.existsSync(built) && fs.readFileSync(built, 'utf8').slice(0, 200).includes('female-study-v3');
 describe.skipIf(!isStudy)('installed study female.json', () => {
-  const atlas = JSON.parse(fs.readFileSync(built, 'utf8')) as Atlas;
-  const idx = buildIndex(atlas);
   it('every part has an origin: 64 HRA female, 2,181 reshaped', () => {
+    const atlas = JSON.parse(fs.readFileSync(built, 'utf8')) as Atlas;
     const n = (o: string) => atlas.parts.filter((p) => p.origin === o).length;
     expect(n('hra-female')).toBe(64);
     expect(n('bp3d-reshaped')).toBe(2181);
   });
   it('female-only structures are native, a femur is reshaped', () => {
+    const atlas = JSON.parse(fs.readFileSync(built, 'utf8')) as Atlas;
+    const idx = buildIndex(atlas);
     for (const id of ['HRA:VH_F_UTERUS', 'FMA7214', 'FMA7213', 'UBERON:0000002', 'HRA:VH_F_FALLOPIAN_TUBE']) {
       expect(originOf(atlas, idx, id), id).toBe('hra-female');
     }

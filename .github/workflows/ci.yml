@@ -20,9 +20,12 @@ jobs:
         with:
           python-version: "3.13.11"
           cache: pip
-          cache-dependency-path: requirements.txt
-      - run: python -m pip install -r requirements.txt
-      - run: python -m pip install ruff==0.14.10
+          cache-dependency-path: |
+            requirements.txt
+            requirements-ci.txt
+      - run: python -m pip install pip==26.3.1
+      - run: python -m pip install -r requirements.txt -c requirements-ci.txt
+      - run: python -m pip install ruff==0.14.10 -c requirements-ci.txt
       - run: ruff check --select E9,F63,F7,F82 .
       - name: Run Python tests without ignored corpus data
         run: |
@@ -45,21 +48,13 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - name: Check and test web app
+      - name: Prepare synthetic offline web fixtures
         run: |
-          if [ -f apps/web/public/story/story.json ] \
-            && [ -f apps/web/public/landing/journey.json ] \
-            && [ -f apps/web/public/landing/declined.json ] \
-            && [ -f apps/web/public/landing/why.json ]; then
-            pnpm --dir apps/web run check
-            pnpm --dir apps/web run test:unit
-            pnpm --dir apps/web run build
-          else
-            echo "::notice::Generated story and landing captures are intentionally ignored; running only content-independent checks."
-            pnpm --dir apps/web run check:tips
-            pnpm --dir apps/web exec vitest run --passWithNoTests \
-              --exclude src/components/landing/captures.test.ts \
-              --exclude src/components/landing/facts.test.ts \
-              --exclude src/lib/anatomy-female.test.ts \
-              --exclude src/lib/atlas-origin.test.tsx
-          fi
+          mkdir -p apps/web/public/story
+          cp .github/ci-fixtures/web/story.json apps/web/public/story/story.json
+          cp .github/ci-fixtures/web/journey.json apps/web/public/landing/journey.json
+          cp .github/ci-fixtures/web/declined.json apps/web/public/landing/declined.json
+          cp .github/ci-fixtures/web/why.json apps/web/public/landing/why.json
+      - run: pnpm --dir apps/web run check
+      - run: pnpm --dir apps/web run test:unit
+      - run: pnpm --dir apps/web run build

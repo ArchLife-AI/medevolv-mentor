@@ -1,0 +1,19 @@
+{
+  "captured_at": "2000-01-01",
+  "commit": "0000000",
+  "status": "answered",
+  "question": "Which direction does the imaginary axis point?",
+  "answer": "The imaginary axis points vertically on the complex plane [1]. It is perpendicular to the real axis [1].",
+  "citations": [
+    {
+      "index": 1,
+      "cited": true,
+      "book": "CI fixture anatomy reference",
+      "edition": "",
+      "chapter": "2. Fixture",
+      "pages": "1-2",
+      "section_id": "ci/fixture"
+    }
+  ],
+  "spatial": []
+}

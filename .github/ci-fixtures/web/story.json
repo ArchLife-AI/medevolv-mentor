@@ -1,0 +1,15 @@
+{
+  "n": 36725,
+  "books": [
+    { "id": "grays", "title": "CI fixture anatomy reference", "count": 0, "centroid": [0, 0, 0], "galaxy_centroid": [0, 0, 0] },
+    { "id": "guyton", "title": "CI fixture physiology reference", "count": 0, "centroid": [0, 0, 0], "galaxy_centroid": [0, 0, 0] },
+    { "id": "robbins", "title": "CI fixture pathology reference", "count": 0, "centroid": [0, 0, 0], "galaxy_centroid": [0, 0, 0] },
+    { "id": "tripathi", "title": "CI fixture pharmacology reference", "count": 0, "centroid": [0, 0, 0], "galaxy_centroid": [0, 0, 0] },
+    { "id": "micro", "title": "CI fixture microbiology reference", "count": 0, "centroid": [0, 0, 0], "galaxy_centroid": [0, 0, 0] },
+    { "id": "davidson", "title": "CI fixture medicine reference A", "count": 0, "centroid": [0, 0, 0], "galaxy_centroid": [0, 0, 0] },
+    { "id": "harrison", "title": "CI fixture medicine reference B", "count": 0, "centroid": [0, 0, 0], "galaxy_centroid": [0, 0, 0] }
+  ],
+  "min_similarity": 0,
+  "journey": { "question": "", "sub_questions": [], "near": [], "evidence": [] },
+  "answer": ""
+}
