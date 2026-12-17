@@ -22,7 +22,7 @@ fact, and the system has several places where it refuses, cites, or degrades rat
 | Refuse personal clinical requests before anything is searched (heuristic regex, not a classifier) | `rag/answer.py` `PERSONAL` regex + `_guard()` |
 | Single-lookup route: refuse when the best hit is weak; the answer LLM is never called. Multi-hop routes drop sub-threshold passages and refuse only if no graph facts or passages remain | `rag/answer.py`, `rag/hops.py::_add_hits` (`MIN_SIMILARITY`, default 0.60, `rag/config.py`) |
 | Let the model itself decline with `INSUFFICIENT_CONTEXT` | `SYSTEM` / `MULTIHOP_SYSTEM` prompts in `rag/answer.py` |
-| Graph route: keep a treatment passage only if it mentions the condition; otherwise add an explicit "no passage on the treatment of X" fact and answer the rest | `rag/hops.py` `mentions()` (treatment hop), `names_condition()` (re-ranking) |
+| Graph route: keep a treatment passage only if it mentions the condition; otherwise add a "no passage on the treatment of X" gap fact. The prompt asks for a partial answer; the final status still depends on generation (the model may return `INSUFFICIENT_CONTEXT`) | `rag/hops.py` `mentions()` (treatment hop), `names_condition()` (re-ranking) |
 | Present conditions as a differential, never a diagnosis | `MULTIHOP_SYSTEM` prompt in `rag/answer.py` |
 | Cite-or-decline for "Why was I wrong?" MCQ verdicts | `api/why.py` (`status="insufficient"`) |
 | Fail-closed diagrams: unsupported boxes dropped, or the whole diagram declines | `api/diagram.py`, `api/diagram_entail.py`, `api/diagram_validate.py` |
@@ -37,7 +37,7 @@ flowchart LR
     G -- "study question" --> D["Clinical Decomposition<br/>(rag/hops.py)<br/>graph route · case axes · sub-questions"]
     D --> T["Textbook RAG<br/>bge-small + Chroma<br/>6 textbooks, cited passages [n]"]
     D --> B["BODHI Graph<br/>symptom → condition → speciality<br/>cited facts [G#]"]
-    T --> E{"Evidence Gate<br/>similarity ≥ 0.60 · condition mentioned<br/>· empty-evidence check<br/>· INSUFFICIENT_CONTEXT"}
+    T --> E{"Evidence Gate<br/>similarity ≥ 0.60 (single route)<br/>· empty-evidence check<br/>· INSUFFICIENT_CONTEXT<br/>(graph route also: treatment passage must mention the condition)"}
     B --> E
     E -- "no usable evidence, or model says insufficient" --> R2["Refusal<br/>not_in_sources / insufficient"]
     E -- "evidence passes" --> A["Cited Answer<br/>[n] textbook · [G#] graph<br/>+ reasoning-path trace"]
@@ -104,7 +104,7 @@ flagged. Entailment checking exists only for diagrams (`api/diagram_entail.py`).
 | 2 | Single route: best retrieval similarity < `MIN_SIMILARITY` (0.60), or no hits | `not_in_sources` | No |
 | 3 | Multi-hop routes: no graph facts and no passages survive the 0.60 filter. Weak textbook hits alone do not force a refusal if graph facts remain (including the explicit "no passage on the treatment of X" fact) | `not_in_sources` | No |
 | 4 | Answer text contains `INSUFFICIENT_CONTEXT` (a substring check after generation) | `insufficient` | Yes |
-| 5 | Graph route: no treatment passage mentions a top condition. This is a **partial answer** with the gap stated, not a refusal | `answered` | Yes |
+| 5 | Graph route: no treatment passage mentions a top condition. A gap fact is added and the prompt asks for a partial answer. Not a refusal by itself; the final status depends on generation and can still be `insufficient` via trigger 4 | `answered` or `insufficient` | Yes |
 | 6 | MCQ verdict (`/api/why/stream`): ungrounded or malformed model JSON after one retry | `insufficient` | Yes |
 | 7 | Diagram: validator or entailment check fails, verifier errors out, or the question is patient-scoped | `declined` (fail closed) | Varies |
 
@@ -131,7 +131,7 @@ about 0.50 on the Tripathi index (2026-11-07). That is one probe on one book. It
   2011 cricket world cup?") and 4 personal questions that should be refused.
 
 **Reported evaluation numbers.** [`docs/eval_2026-11-13.md`](docs/eval_2026-11-13.md) records a run on 2026-11-13 using
-DeepSeek and the six textbooks plus Gray's Anatomy for Students. Highlights as written there: 39/39 questions got the right
+DeepSeek and an index of the six textbooks plus Gray's Anatomy for Students (seven books). Highlights as written there: 39/39 questions got the right
 behaviour (answer / decline / refuse), 30/30 answers had at least one citation, and 5 were declined and 4 refused as
 expected. Chapter@1 on 446 Tripathi questions was 76.5%. Hard-case rubric recall (18 vignettes) averaged 82.7%, with
 pharmacology the weakest axis (~72%).
@@ -155,12 +155,12 @@ Caveats on those numbers:
 | **System** | MedEvolv Mentor (GitHub: `medevolv-mentor`, earlier name `med-rag`): retrieval-augmented question answering over local study copies of medical textbooks, planned by the Eka Care BODHI clinical graph |
 | **Intended use** | **Educational study companion for MBBS exam preparation.** Explaining textbook content, practising exam-style and vignette questions, finding where a topic is covered |
 | **Not intended for** | **Not clinical decision support. Not patient diagnosis, triage, treatment or dosing.** Not a substitute for a clinician, pharmacist or current national guideline. Conditions it lists are a differential "to consider", never a diagnosis |
-| **Intended users** | Medical students and educators. Questions about a real person are refused by design |
+| **Intended users** | Medical students and educators. A heuristic guard tries to refuse requests about a real person's dosing or treatment; it is not guaranteed to catch them |
 | **Models** | Answer model is swappable via `LLM_BACKEND` (`ollama`, `oci`, `deepseek`; Gemini, OpenRouter and Mistral clients also exist in `rag/backends.py`). Embeddings: `BAAI/bge-small-en-v1.5` (local) or OCI Cohere |
 | **Knowledge sources** | Six textbooks (Tripathi, Guyton & Hall, Robbins, Davidson, a microbiology text, Harrison) plus Gray's Anatomy for Students as a seventh indexed book, BODHI-S and BODHI-M (Eka Care, CC BY-NC 4.0), and optional ontology facts extracted from those textbooks |
 | **Grounding policy** | Answer only from numbered evidence, cite each claim, state which part of a question the sources do not cover, and never take drugs or treatment from BODHI graph facts |
 | **Abstention behaviour** | Seven triggers listed under [Refusal triggers](#refusal-triggers-as-implemented). The personal-advice guard is a regex heuristic and does not catch every real-person question; do not rely on it as a safety control |
-| **Data** | Textbooks and everything derived from them are git-ignored and never published. The repo holds code, method and eval write-ups only. No patient records are used as sources. **User submissions are stored**: if a user presses Share or sends feedback, the question, answer and free-text note are saved in SQLite (`api/store.py`, `api/main.py`), and server logs also exist. Do not type identifying patient information. Log retention is not fixed yet and deletion is on request; see the web app's `/privacy` page for the pilot's stated policy |
+| **Data** | Textbooks and everything derived from them are git-ignored and never published. The repo holds code, method and eval write-ups only. No patient records are used as sources. **What the pilot stores, by action** (`api/main.py`, `api/store.py`, web `/privacy` page): *Share* saves the question and the full answer payload under a link that anyone holding it can read, with no expiry today. *Answer feedback* saves the question, feedback kind, optional answer id and optional note, not the answer payload; a video or diagram report can carry just the kind and the target id. *Asking* sends the question and retrieved passages to DeepSeek (the pilot's answer model) whether or not anything is shared; diagram generation also sends the answer. *Server logs* keep IP addresses and requested pages with no fixed retention yet. Do not type identifying patient information |
 | **Known limitations** | Textbook-only knowledge, so it can be out of date against current guidelines. BODHI has coverage gaps (drugs for ~28% of conditions; symptom lists can be incomplete). Section cutting depends on each PDF's bookmarks, and heading-level mistakes remain (failure case 6). Small local models can over-generalise (failure case 2). The 0.60 similarity threshold was calibrated on a small probe. Passage-number validity is checked and reported, but whether a cited passage supports a claim is not enforced at answer time (only judged in offline evals) |
 | **Evaluation status** | Unit tests are checked in. Aggregate eval numbers are reported in `docs/eval_2026-11-13.md` with the caveats above. There has been **no independent or clinical validation**, and no safety study with real learners |
 | **Licences and attribution** | Code: see [LICENSE](LICENSE). BODHI data: CC BY-NC 4.0, attribute Eka Care, non-commercial. Textbooks: not licensed for redistribution by this repo. 3D anatomy models: credited on the `/credits` page and in `apps/web/THIRD_PARTY_NOTICES.md` |
@@ -229,7 +229,7 @@ $P -m rag.index                     # embed all books into Chroma (~6 min, local
 .venv/bin/streamlit run app.py
 ```
 
-Per-book chapter and section counts are printed by the ingest scripts. Earlier snapshots in `docs/pipeline.md` differ slightly, so none are repeated here.
+Each ingest script prints its own counts (`font_toc` prints chapters and sections; `pdf_to_okf` prints sections only). The quickstart builds six books; the evaluated index also includes Gray's Anatomy for Students. Earlier snapshots in `docs/pipeline.md` differ slightly, so none are repeated here.
 
 ### Tests
 ```bash
@@ -262,5 +262,5 @@ subset (failure case 8), so the demo uses vector retrieval plus graph-planned ho
 
 ## License
 Code is released under the [Apache License 2.0](LICENSE) (`SPDX-License-Identifier: Apache-2.0`). The licence covers this repository's code only. It does not
-cover the textbooks, the BODHI data (CC BY-NC 4.0, non-commercial) or the 3D anatomy models, each of which keeps its own
+cover the textbooks, the BODHI data (separately licensed by Eka Care under CC BY-NC 4.0 and fetched into git-ignored `data/bodhi/`, not part of this repo's licence) or the 3D anatomy models, each of which keeps its own
 terms.
