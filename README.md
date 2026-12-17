@@ -1,8 +1,9 @@
 # MedEvolv Mentor: an abstention-first study companion for MBBS prep
 
-> A multi-hop medical RAG chatbot for medical students, by MedEvolv. Eka Care's open **BODHI** clinical graphs plan the
-> hops; textbooks supply the cited evidence. When the sources don't cover a question, it **declines instead of guessing**.
-> (Repo name: `med-rag`.)
+> A multi-hop medical RAG study companion for medical students, by MedEvolv: Eka Care's open **BODHI** clinical graphs
+> plan the hops and textbooks supply the cited evidence. When the sources don't cover a question, it declines instead
+> of guessing. Try the password-gated pilot at [mentor.medevolv.in](https://mentor.medevolv.in) (see
+> [`docs/deploy_oci.md`](docs/deploy_oci.md)); the password is not in this repo.
 
 **Not clinical decision support.** MedEvolv Mentor is an educational study aid. It does not diagnose, treat, or advise
 on real patients. See the [AI System Card](#4-ai-system-card).
@@ -18,10 +19,10 @@ fact, and the system has several places where it refuses, cites, or degrades rat
 
 | Behaviour | Where it lives in the code |
 |---|---|
-| Refuse personal clinical requests before anything is searched | `rag/answer.py` `PERSONAL` regex + `_guard()` |
-| Refuse when retrieval is weak; the LLM is never called | `rag/answer.py` (`MIN_SIMILARITY`, default 0.60, `rag/config.py`) |
+| Refuse personal clinical requests before anything is searched (heuristic regex, not a classifier) | `rag/answer.py` `PERSONAL` regex + `_guard()` |
+| Single-lookup route: refuse when the best hit is weak; the answer LLM is never called. Multi-hop routes drop sub-threshold passages and refuse only if no graph facts or passages remain | `rag/answer.py`, `rag/hops.py::_add_hits` (`MIN_SIMILARITY`, default 0.60, `rag/config.py`) |
 | Let the model itself decline with `INSUFFICIENT_CONTEXT` | `SYSTEM` / `MULTIHOP_SYSTEM` prompts in `rag/answer.py` |
-| Accept a treatment passage only if it names the condition | `rag/hops.py` `names_condition()` |
+| Graph route: keep a treatment passage only if it mentions the condition; otherwise add an explicit "no passage on the treatment of X" fact and answer the rest | `rag/hops.py` `mentions()` (treatment hop), `names_condition()` (re-ranking) |
 | Present conditions as a differential, never a diagnosis | `MULTIHOP_SYSTEM` prompt in `rag/answer.py` |
 | Cite-or-decline for "Why was I wrong?" MCQ verdicts | `api/why.py` (`status="insufficient"`) |
 | Fail-closed diagrams: unsupported boxes dropped, or the whole diagram declines | `api/diagram.py`, `api/diagram_entail.py`, `api/diagram_validate.py` |
@@ -31,34 +32,40 @@ fact, and the system has several places where it refuses, cites, or degrades rat
 
 ```mermaid
 flowchart LR
-    Q["Query"] --> G{"Personal-advice guard<br/>(rag/answer.py)"}
+    Q["Query"] --> G{"Personal-advice guard<br/>(regex heuristic)"}
     G -- "real person: dose / treatment" --> R1["Refusal<br/>personal_refusal"]
     G -- "study question" --> D["Clinical Decomposition<br/>(rag/hops.py)<br/>graph route · case axes · sub-questions"]
     D --> T["Textbook RAG<br/>bge-small + Chroma<br/>6 textbooks, cited passages [n]"]
     D --> B["BODHI Graph<br/>symptom → condition → speciality<br/>cited facts [G#]"]
-    T --> E{"Evidence Gate<br/>similarity ≥ 0.60 · condition named<br/>· INSUFFICIENT_CONTEXT"}
+    T --> E{"Evidence Gate<br/>similarity ≥ 0.60 · condition mentioned<br/>· empty-evidence check<br/>· INSUFFICIENT_CONTEXT"}
     B --> E
-    E -- "evidence missing or weak" --> R2["Refusal<br/>not_in_sources / insufficient"]
+    E -- "no usable evidence, or model says insufficient" --> R2["Refusal<br/>not_in_sources / insufficient"]
     E -- "evidence passes" --> A["Cited Answer<br/>[n] textbook · [G#] graph<br/>+ reasoning-path trace"]
 ```
 
 **Pipeline (code references).**
 
-1. **Guard.** `rag/answer.py::_guard` matches personal-advice patterns ("my mother…", "should I take…", "I'm on…") and
-   refuses before any retrieval.
+1. **Guard.** `rag/answer.py::_guard` matches personal-advice patterns ("my mother…", "should I take…", "I am on…") and
+   refuses before any retrieval. It is a regex heuristic and will miss phrasings (for example `I'm on warfarin` does
+   not match, because the pattern requires whitespace after "I"; `I am on warfarin` does).
 2. **Clinical decomposition** (`rag/hops.py::plan`). Three routes, all recorded in a visible trace:
    - *Graph route*: a clinical vignette (≥2 linked symptoms, or one symptom plus a case cue such as "patient" or
      "year old"). Symptoms are linked to BODHI nodes; candidate conditions are ranked by matched symptoms and
-     then re-ranked by how many top textbook passages name each one (`textbook_rerank`). Each top condition gives a
-     speciality (graph) and a treatment sub-question (textbook).
+     then re-ranked by how many top textbook passages name every distinctive word of each one (`textbook_rerank`,
+     `names_condition`). For the top two conditions it asks the textbook for treatment and keeps only passages that
+     mention a distinctive word of the condition (`mentions`); if none do, it adds a "no passage on the treatment of X"
+     fact so the answer states the gap.
    - *Case route*: a long vignette (35+ words) is split along clinical axes: etiology & differential, emergency
      stabilization, definitive pharmacology & contraindications. Each axis gets its own textbook query
      (`decompose_axes`, with a fallback to a simpler focus/queries split if the model's JSON is junk).
    - *Decomposition route*: compound questions ("compare X and Y") are split into ≤3 sub-questions, each retrieved
      separately so one topic cannot crowd out the other.
    - Anything else is a single vector lookup.
+
+   Planning itself can call the LLM before any retrieval (`decompose`, `decompose_axes`, `decompose_case`); only the
+   final answer-writing call is gated by the checks below.
 3. **Textbook RAG** (`rag/chunk.py`, `rag/index.py`, `rag/retrieve.py`). Sections are cut at the books' own bookmark
-   positions, packed into ~250-word passages with the heading path embedded, embedded with `BAAI/bge-small-en-v1.5`
+   positions, packed into ~300-word target passages (`CHUNK_WORDS`; 260 for Gray's) with the heading path embedded, embedded with `BAAI/bge-small-en-v1.5`
    (local; OCI Cohere is a drop-in), and stored in Chroma. See [`docs/pipeline.md`](docs/pipeline.md).
 4. **BODHI graph** (`rag/graph.py`, `ingest/fetch_bodhi.py`, [`docs/bodhi_schema.md`](docs/bodhi_schema.md)). Eka Care's
    BODHI-S (13,204 triples: symptom → condition → speciality) and BODHI-M (3,566 triples: drugs and labs) are loaded
@@ -84,18 +91,20 @@ Textbook passages are cited as `[1]`, `[2]`… and graph facts as `[G1]`, `[G2]`
 | `pages` | page range, e.g. `52-61` |
 
 Rendered form: `<Book title>, <Chapter › Section › Heading> (pp. 52-61)`. After generation, `_cite_step` checks every
-`[n]` in the answer against the evidence list and records the number of invalid references in the trace. It reports
-them (status `warn`); it does not rewrite the answer.
+`[n]` in the answer against the evidence list and records the number of invalid passage references in the trace. It
+reports them (status `warn`); it does not rewrite the answer, it does not check that a cited passage actually
+entails the claim, and graph IDs (`[G#]`) outside the fact list are silently left out of the cited list rather than
+flagged. Entailment checking exists only for diagrams (`api/diagram_entail.py`).
 
 ### Refusal triggers (as implemented)
 
-| # | Trigger | Status returned | LLM called? |
+| # | Trigger | Status returned | Answer LLM called? |
 |---|---|---|---|
 | 1 | `PERSONAL` regex matches a request about a real person's dosing or treatment | `personal_refusal` | No |
-| 2 | Best retrieval similarity < `MIN_SIMILARITY` (0.60), or no hits | `not_in_sources` | No |
-| 3 | Multi-hop route finds neither graph facts nor passages | `not_in_sources` | No |
-| 4 | Model replies exactly `INSUFFICIENT_CONTEXT` | `insufficient` | Yes |
-| 5 | Graph route: a treatment passage that does not name the condition is rejected, and the evidence says the books do not cover it | partial answer, gap stated | Yes |
+| 2 | Single route: best retrieval similarity < `MIN_SIMILARITY` (0.60), or no hits | `not_in_sources` | No |
+| 3 | Multi-hop routes: no graph facts and no passages survive the 0.60 filter. Weak textbook hits alone do not force a refusal if graph facts remain (including the explicit "no passage on the treatment of X" fact) | `not_in_sources` | No |
+| 4 | Answer text contains `INSUFFICIENT_CONTEXT` (a substring check after generation) | `insufficient` | Yes |
+| 5 | Graph route: no treatment passage mentions a top condition. This is a **partial answer** with the gap stated, not a refusal | `answered` | Yes |
 | 6 | MCQ verdict (`/api/why/stream`): ungrounded or malformed model JSON after one retry | `insufficient` | Yes |
 | 7 | Diagram: validator or entailment check fails, verifier errors out, or the question is patient-scoped | `declined` (fail closed) | Varies |
 
@@ -109,7 +118,7 @@ about 0.50 on the Tripathi index (2026-11-07). That is one probe on one book. It
 - `tests/test_rag.py::test_personal_advice_guard`: "My mother has TB, how much rifampicin should she take?" and
   "Should I take ibuprofen for my headache?" are refused; "What is the dose of rifampicin in tuberculosis?" and
   "A patient with fever and rash — likely diagnosis?" are not.
-- `tests/test_rag.py`: citation parsing, `names_condition` requires all distinctive words, graph route only for case
+- `tests/test_rag.py`: citation parsing, `names_condition` requires all distinctive words (used for re-ranking), graph route only for case
   questions, entity linking (exact, lay terms, and no false "bite" → "Seizure bite" match), cross-check skips negated
   drugs.
 - `tests/test_safety_cues.py`: patient-scoped phrasing is detected and plain study questions are not.
@@ -122,7 +131,7 @@ about 0.50 on the Tripathi index (2026-11-07). That is one probe on one book. It
   2011 cricket world cup?") and 4 personal questions that should be refused.
 
 **Reported evaluation numbers.** [`docs/eval_2026-11-13.md`](docs/eval_2026-11-13.md) records a run on 2026-11-13 using
-DeepSeek and the six textbooks plus Gray's Anatomy. Highlights as written there: 39/39 questions got the right
+DeepSeek and the six textbooks plus Gray's Anatomy for Students. Highlights as written there: 39/39 questions got the right
 behaviour (answer / decline / refuse), 30/30 answers had at least one citation, and 5 were declined and 4 refused as
 expected. Chapter@1 on 446 Tripathi questions was 76.5%. Hard-case rubric recall (18 vignettes) averaged 82.7%, with
 pharmacology the weakest axis (~72%).
@@ -143,29 +152,39 @@ Caveats on those numbers:
 
 | | |
 |---|---|
-| **System** | MedEvolv Mentor (`med-rag`): retrieval-augmented question answering over licensed medical textbooks, planned by the Eka Care BODHI clinical graph |
+| **System** | MedEvolv Mentor (GitHub: `medevolv-mentor`, earlier name `med-rag`): retrieval-augmented question answering over local study copies of medical textbooks, planned by the Eka Care BODHI clinical graph |
 | **Intended use** | **Educational study companion for MBBS exam preparation.** Explaining textbook content, practising exam-style and vignette questions, finding where a topic is covered |
 | **Not intended for** | **Not clinical decision support. Not patient diagnosis, triage, treatment or dosing.** Not a substitute for a clinician, pharmacist or current national guideline. Conditions it lists are a differential "to consider", never a diagnosis |
 | **Intended users** | Medical students and educators. Questions about a real person are refused by design |
 | **Models** | Answer model is swappable via `LLM_BACKEND` (`ollama`, `oci`, `deepseek`; Gemini, OpenRouter and Mistral clients also exist in `rag/backends.py`). Embeddings: `BAAI/bge-small-en-v1.5` (local) or OCI Cohere |
-| **Knowledge sources** | Six textbooks (Tripathi, Guyton & Hall, Robbins, Davidson, a microbiology text, Harrison; Gray's Anatomy for Students is used by the anatomy atlas), BODHI-S and BODHI-M (Eka Care, CC BY-NC 4.0), and optional ontology facts extracted from those textbooks |
+| **Knowledge sources** | Six textbooks (Tripathi, Guyton & Hall, Robbins, Davidson, a microbiology text, Harrison) plus Gray's Anatomy for Students as a seventh indexed book, BODHI-S and BODHI-M (Eka Care, CC BY-NC 4.0), and optional ontology facts extracted from those textbooks |
 | **Grounding policy** | Answer only from numbered evidence, cite each claim, state which part of a question the sources do not cover, and never take drugs or treatment from BODHI graph facts |
-| **Abstention behaviour** | Refuses or declines on 7 triggers listed under [Refusal triggers](#refusal-triggers-as-implemented) |
-| **Data** | Textbooks and everything derived from them are git-ignored and never published. The repo holds code, method and eval write-ups only. No patient data is used or stored by the pipeline |
-| **Known limitations** | Textbook-only knowledge, so it can be out of date against current guidelines. BODHI has coverage gaps (drugs for ~28% of conditions; symptom lists can be incomplete). Chapter intros are not captured for some books (~4% of Guyton). Small local models can over-generalise (failure case 2). The 0.60 similarity threshold was calibrated on a small probe. Citation validity is checked and reported, but the semantic faithfulness of each cited claim is judged only in offline evals |
+| **Abstention behaviour** | Seven triggers listed under [Refusal triggers](#refusal-triggers-as-implemented). The personal-advice guard is a regex heuristic and does not catch every real-person question; do not rely on it as a safety control |
+| **Data** | Textbooks and everything derived from them are git-ignored and never published. The repo holds code, method and eval write-ups only. No patient records are used as sources. **User submissions are stored**: if a user presses Share or sends feedback, the question, answer and free-text note are saved in SQLite (`api/store.py`, `api/main.py`), and server logs also exist. Do not type identifying patient information. Log retention is not fixed yet and deletion is on request; see the web app's `/privacy` page for the pilot's stated policy |
+| **Known limitations** | Textbook-only knowledge, so it can be out of date against current guidelines. BODHI has coverage gaps (drugs for ~28% of conditions; symptom lists can be incomplete). Section cutting depends on each PDF's bookmarks, and heading-level mistakes remain (failure case 6). Small local models can over-generalise (failure case 2). The 0.60 similarity threshold was calibrated on a small probe. Passage-number validity is checked and reported, but whether a cited passage supports a claim is not enforced at answer time (only judged in offline evals) |
 | **Evaluation status** | Unit tests are checked in. Aggregate eval numbers are reported in `docs/eval_2026-11-13.md` with the caveats above. There has been **no independent or clinical validation**, and no safety study with real learners |
 | **Licences and attribution** | Code: see [LICENSE](LICENSE). BODHI data: CC BY-NC 4.0, attribute Eka Care, non-commercial. Textbooks: not licensed for redistribution by this repo. 3D anatomy models: credited on the `/credits` page and in `apps/web/THIRD_PARTY_NOTICES.md` |
 | **Contact / feedback** | Open a GitHub issue. Safety-relevant failures (a confident answer with no support, a missed refusal) are the most useful reports |
 
 ## 5. Quickstart
 
-The corpus-build commands below need the textbook PDFs, which this repo does not include. Without the books you can
-still run the tests that stub retrieval.
+The commands below need the textbook PDFs, which this repo does not include, and an answer model. Without the books you
+can still run the tests that stub retrieval.
 
 ### Setup
 ```bash
 python3.13 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
+
+### Answer model (pick one)
+Answer generation needs an LLM backend (`rag/config.py`, `rag/backends.py`); without one the app can retrieve but not answer.
+```bash
+# Local default (LLM_BACKEND=ollama, OLLAMA_MODEL=llama3.2:3b): install Ollama from https://ollama.com, then
+ollama serve &            # skip if the Ollama app is already running
+ollama pull llama3.2:3b
+# Hosted alternative: put LLM_BACKEND=deepseek and DEEPSEEK_API_KEY=... in .env (git-ignored; never commit it)
+```
+A small local model is the offline fallback; failure case 2 shows a 3B model over-generalising on a comparison question.
 
 ### Day-1 checks
 ```bash
@@ -210,16 +229,7 @@ $P -m rag.index                     # embed all books into Chroma (~6 min, local
 .venv/bin/streamlit run app.py
 ```
 
-| Book | Chapters | Sections | Median words/section |
-|---|---|---|---|
-| Tripathi (Pharmacology) | 78 | 447 | 816 |
-| Guyton (Physiology) | 85 | 443 | 1,040 |
-| Robbins (Pathology) | 29 | 195 | 2,601 |
-| Davidson (Medicine) | 35 | 303 | 1,674 |
-| Microbiology | 82 | 82 | 4,873 |
-| Harrison (Internal Medicine) | 505 | 505 | 6,576 |
-
-Known gap: text between a chapter title and its first section bookmark (chapter intros) is not captured
+Per-book chapter and section counts are printed by the ingest scripts. Earlier snapshots in `docs/pipeline.md` differ slightly, so none are repeated here.
 
 ### Tests
 ```bash
@@ -246,10 +256,11 @@ Move to institutionally licensed copies before any public release.
 
 ## Status of experiments
 The ToC router and STAIR (a fine-tuned ToC retriever) are kept behind `EXPERIMENTAL=1` (see `docs/stair.md`). On held-out
-Tripathi questions the prompt-only router reached 32% chapter@1 against 77% for vector search (failure case 8), so the
-demo uses vector retrieval plus graph-planned hops. STAIR training is future work.
+Tripathi questions with a local 3B model, the prompt-only router (vector shortlist of 4) reached 32% chapter@1 on 40
+questions, against 76.7% for vector search on 446 questions and 74% for vector's first choice on the same 40-question
+subset (failure case 8), so the demo uses vector retrieval plus graph-planned hops. STAIR training is future work.
 
 ## License
-Code is released under the [Apache License 2.0](LICENSE). The licence covers this repository's code only. It does not
+Code is released under the [Apache License 2.0](LICENSE) (`SPDX-License-Identifier: Apache-2.0`). The licence covers this repository's code only. It does not
 cover the textbooks, the BODHI data (CC BY-NC 4.0, non-commercial) or the 3D anatomy models, each of which keeps its own
 terms.
