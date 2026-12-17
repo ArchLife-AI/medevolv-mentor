@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   python:
+    name: Python (corpus-free subset)
     runs-on: ubuntu-24.04
     env:
       EMBED_BACKEND: local
@@ -26,14 +27,30 @@ jobs:
       - run: python -m pip install pip==26.3.1
       - run: python -m pip install -r requirements.txt -c requirements-ci.txt
       - run: python -m pip install ruff==0.14.10 -c requirements-ci.txt
+      # Focus Ruff on syntax errors and undefined names; the repository has pre-existing style findings.
       - run: ruff check --select E9,F63,F7,F82 .
-      - name: Run Python tests without ignored corpus data
+      - name: Run corpus-free Python tests
         run: |
+          # These data-backed tests need generated files omitted from public checkouts:
+          # - barrier1 needs data/graph/headings.jsonl and data/okf/*/toc.json.
+          # - barrier2 needs data/ontology/clinical_ontology.jsonl.
+          # - barrier5 and the heading query tests need data/graph/headings.jsonl.
+          # The other tests in test_headings_leak.py, including its AST isolation check,
+          # remain enabled.
           python -m pytest -q \
-            --ignore=tests/test_headings_leak.py \
-            --deselect=tests/test_anatomy_relations.py::test_acyclic_part_of_and_branch_of \
-            --deselect=tests/test_anatomy_relations.py::test_reconcile_certifies_branch_and_drops_part_of_coronary \
-            --deselect=tests/test_anatomy_relations.py::test_anatomy_relations_stay_out_of_answers
+            --deselect=tests/test_headings_leak.py::test_barrier1_tier_invariant \
+            --deselect=tests/test_headings_leak.py::test_barrier2_ontology_contamination \
+            --deselect=tests/test_headings_leak.py::test_barrier5_prompt_inspection_no_heading_leak \
+            --deselect=tests/test_headings_leak.py::test_primary_topic_query \
+            --deselect=tests/test_headings_leak.py::test_section_heading_query \
+            --deselect=tests/test_headings_leak.py::test_headings_for_concept_query \
+            --deselect=tests/test_headings_leak.py::test_facets_for_and_subtopics_query \
+            --deselect=tests/test_headings_leak.py::test_part_of_candidates_query \
+            --deselect=tests/test_headings_leak.py::test_parenthetical_aliases_query \
+            --deselect=tests/test_headings_leak.py::test_cross_book_headings_query \
+            --deselect=tests/test_headings_leak.py::test_all_headings_query \
+            --deselect=tests/test_headings_leak.py::test_type_guard_applies_to_single_candidate \
+            --deselect=tests/test_headings_leak.py::test_dpp4_class_does_not_match_the_enzyme
 
   web:
     runs-on: ubuntu-24.04
