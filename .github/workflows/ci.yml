@@ -16,7 +16,15 @@ jobs:
       EMBED_BACKEND: local
       LLM_BACKEND: ollama
     steps:
-      - uses: actions/checkout@v4
+      - name: Fetch event commit anonymously
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          git init .
+          GIT_TERMINAL_PROMPT=0 git -c credential.helper= fetch --no-tags --depth=1 \
+            "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13.11"
@@ -30,6 +38,9 @@ jobs:
       # Focus Ruff on syntax errors and undefined names; the repository has pre-existing style findings.
       - run: ruff check --select E9,F63,F7,F82 .
       - name: Run corpus-free Python tests
+        env:
+          EVAL_REPORT_PYTEST_DESELECTED_FILE: reports/pytest-deselected.json
+          PYTHONPATH: scripts
         run: |
           # These data-backed tests need generated files omitted from public checkouts:
           # - barrier1 needs data/graph/headings.jsonl and data/okf/*/toc.json.
@@ -38,7 +49,8 @@ jobs:
           # - barrier4 and three anatomy tests need data/bodhi/BODHI-S/data/triples.jsonl.
           # The other tests in test_headings_leak.py, including its AST isolation check,
           # remain enabled.
-          python -m pytest -q \
+          mkdir -p reports
+          python -m pytest -q -p pytest_eval_report_plugin --junitxml=reports/junit.xml \
             --deselect=tests/test_headings_leak.py::test_barrier1_tier_invariant \
             --deselect=tests/test_headings_leak.py::test_barrier2_ontology_contamination \
             --deselect=tests/test_headings_leak.py::test_barrier5_prompt_inspection_no_heading_leak \
@@ -55,12 +67,28 @@ jobs:
             --deselect=tests/test_anatomy_relations.py::test_acyclic_part_of_and_branch_of \
             --deselect=tests/test_anatomy_relations.py::test_reconcile_certifies_branch_and_drops_part_of_coronary \
             --deselect=tests/test_anatomy_relations.py::test_anatomy_relations_stay_out_of_answers
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit-xml
+          path: |
+            reports/junit.xml
+            reports/pytest-deselected.json
+          if-no-files-found: error
 
   web:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - name: Fetch event commit anonymously
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          git init .
+          GIT_TERMINAL_PROMPT=0 git -c credential.helper= fetch --no-tags --depth=1 \
+            "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 9.15.9
       - uses: actions/setup-node@v4
@@ -77,5 +105,115 @@ jobs:
           cp .github/ci-fixtures/web/declined.json apps/web/public/landing/declined.json
           cp .github/ci-fixtures/web/why.json apps/web/public/landing/why.json
       - run: pnpm --dir apps/web run check
-      - run: pnpm --dir apps/web run test:unit
+      - name: Run web unit tests with Vitest JSON results
+        run: |
+          mkdir -p reports
+          pnpm --dir apps/web run test:unit --reporter=json --outputFile=../../reports/vitest.json
       - run: pnpm --dir apps/web run build
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vitest-json
+          path: reports/vitest.json
+          if-no-files-found: error
+
+  eval-report:
+    name: Emit and validate evaluation report
+    needs: [python, web]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fetch event commit anonymously
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          git init .
+          GIT_TERMINAL_PROMPT=0 git -c credential.helper= fetch --no-tags --depth=1 \
+            "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13.11"
+      - run: python -m pip install jsonschema==4.26.0 rfc3339-validator==0.1.4
+      - uses: actions/download-artifact@v4
+        with:
+          name: junit-xml
+          path: reports
+      - uses: actions/download-artifact@v4
+        with:
+          name: vitest-json
+          path: reports
+      - name: Emit eval report from this run's test results
+        run: |
+          python scripts/emit_eval_report.py \
+            --junit-xml reports/junit.xml \
+            --pytest-deselected-file reports/pytest-deselected.json \
+            --pytest-notes "Corpus-free subset: data-backed tests are deselected in .github/workflows/ci.yml because they need generated local files omitted from public checkouts (barrier1 needs data/graph/headings.jsonl and data/okf/*/toc.json; barrier2 needs data/ontology/clinical_ontology.jsonl; barrier5 and the heading query tests need data/graph/headings.jsonl; barrier4 and three anatomy tests need data/bodhi/BODHI-S/data/triples.jsonl). Other tests in test_headings_leak.py, including its AST isolation check, remain enabled. Some additional tests skip at runtime when generated ontology, crosswalk, headings, BODHI, or corpus data is absent. Counts come from this run's JUnit XML and the pytest hook's deselection count file." \
+            --jest-json reports/vitest.json \
+            --jest-notes "Counts come from this run's apps/web Vitest JSON reporter. Vitest pending, skipped, and todo assertions are counted as skipped; the conditional describe.skipIf groups for a locally built female atlas model (anatomy-female.test.ts and atlas-origin.test.tsx) skip when that generated model is absent." \
+            --language Python \
+            --language-version 3.13.11 \
+            --abstention "This report is a corpus-free subset: it does not run the data-dependent Python tests deselected in .github/workflows/ci.yml (other tests skip at runtime when generated data is absent), browser or end-to-end tests, or the evaluation benchmark suites, and it does not cover deployment or external services. Suite counts cover only this run's pytest corpus-free subset and apps/web Vitest unit results; lint, typecheck, and build steps are reflected only through CI job status. This is not an accuracy, clinical-safety, or clinical-validation benchmark." \
+            --ci-job-status "${{ (needs.python.result == 'success' && needs.web.result == 'success') && 'success' || 'failure' }}"
+      - name: Validate report against schema
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          import jsonschema
+
+          schema = json.loads(
+              Path("schemas/eval_report.schema.json").read_text(encoding="utf-8")
+          )
+          report = json.loads(Path("eval_report.json").read_text(encoding="utf-8"))
+          jsonschema.Draft202012Validator.check_schema(schema)
+          validator = jsonschema.Draft202012Validator(
+              schema, format_checker=jsonschema.FormatChecker()
+          )
+          errors = sorted(
+              validator.iter_errors(report),
+              key=lambda error: list(error.absolute_path),
+          )
+          if errors:
+              for error in errors:
+                  print(error.message)
+              raise SystemExit(1)
+          print("eval_report.json satisfies schemas/eval_report.schema.json")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report
+          path: eval_report.json
+          if-no-files-found: error
+
+  publish-eval-report:
+    name: Publish evaluation report
+    needs: [eval-report]
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs['eval-report'].result == 'success' }}
+    concurrency:
+      group: eval-report-${{ github.repository }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch event commit anonymously
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          git init .
+          GIT_TERMINAL_PROMPT=0 git -c credential.helper= fetch --no-tags --depth=1 \
+            "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - uses: actions/download-artifact@v4
+        with:
+          name: eval-report
+          path: reports
+      - name: Publish report to eval-reports
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/publish_eval_report.sh reports/eval_report.json
