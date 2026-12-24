@@ -67,7 +67,7 @@ jobs:
             --deselect=tests/test_anatomy_relations.py::test_acyclic_part_of_and_branch_of \
             --deselect=tests/test_anatomy_relations.py::test_reconcile_certifies_branch_and_drops_part_of_coronary \
             --deselect=tests/test_anatomy_relations.py::test_anatomy_relations_stay_out_of_answers
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: junit-xml
@@ -110,7 +110,7 @@ jobs:
           mkdir -p reports
           pnpm --dir apps/web run test:unit --reporter=json --outputFile=../../reports/vitest.json
       - run: pnpm --dir apps/web run build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: vitest-json
@@ -182,7 +182,7 @@ jobs:
               raise SystemExit(1)
           print("eval_report.json satisfies schemas/eval_report.schema.json")
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: eval-report
